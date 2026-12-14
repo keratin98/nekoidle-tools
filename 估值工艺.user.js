@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         估值工艺
 // @namespace    nekoidle.suite
-// @version      2.2.8
-// @description  只读工具集合：加工上限、资产统计、历史记录估值。市场图标显示原始最低收购价；行情每 5 分钟自动刷新。修复任务直接产出喵点未计入收益；检查更新栏目支持页内检查版本。不会自动点击、不会进行游戏操作。
+// @version      2.3.0
+// @description  只读工具集合：加工上限、资产统计、历史记录估值、研究效率。市场图标显示原始最低收购价；行情每 5 分钟自动刷新。研究效率按当前角色期望估算经典研究资料路径；检查更新栏目支持页内检查版本。不会自动点击、不会进行游戏操作。
 // @author       NEKOIDLE 数据包
 // @match        https://nekoidle.com/*
 // @match        https://www.nekoidle.com/*
@@ -13,14 +13,15 @@
 // @downloadURL  https://raw.githubusercontent.com/keratin98/nekoidle-tools/latest/%E4%BC%B0%E5%80%BC%E5%B7%A5%E8%89%BA.user.js
 // ==/UserScript==
 /*
- * 估值工艺 v2.2.8
+ * 估值工艺 v2.3.0
  * ────────────────────────────────────────────────
- * 只读脚本，内部保留五个相互独立的模块：
+ * 只读脚本，内部保留六个相互独立的模块：
  *   1. 加工上限（nkc-）：生产 / 烹饪 / 炼金上限与预计耗时
  *   2. 资产统计（nka-）：背包、货币、市场在售与求购冻结
  *   3. 历史记录估值（nkr-）：日志卡片估值与物品图标总价
  *   4. 通用功能（nkgu-）：首次进入自动刷新行情、检查更新栏目
  *   5. 市场收购价（nkm-）：市场商品图标左下角显示原始最低收购价
+ *   6. 研究效率（nke-）：设置页内按当前角色期望估算经典研究资料路径
  *
  * 资产统计与历史记录估值共用 window.__NK_MARKET__，行情只拉一次。
  * 首次进入游戏（按自然日）自动刷新一次行情；此后每 5 分钟自动刷新一次。
@@ -30,12 +31,13 @@
  * v2.2.6 更新：@updateURL/@downloadURL 改为稳定的 latest 标签地址，不再随版本号换文件名。
  * v2.2.7 修复：v2.2.6 过渡版本误用空壳导致功能丢失；本版恢复完整脚本，旧地址与稳定地址均提供完整内容。
  * v2.2.8 修复：任务直接产出喵点（物品 ID 1）时，历史记录估值按 1:1 计入收益；检查更新栏目增加页内版本检查（稳定地址读不到时自动改用 GitHub API / jsDelivr）。
+ * v2.3.0 新增：设置 → 其他 →「研究效率」面板，按当前角色期望估算经典研究资料路径的耗时、单位时间产出与步骤次数；时间段复用 nkr_span，全程只读。
  * 详细变更记录见同目录「更新日志.md」。
  */
 /* ==================== 模块 1：加工上限 ==================== */(function () {
     'use strict';
 
-    const VERSION = '2.2.8';
+    const VERSION = '2.3.0';
     const TAG = '[加工上限]';
     const DEBOUNCE = 180;
     const RESCAN_MS = 4000;
@@ -946,7 +948,7 @@
 /* ==================== 模块 2：资产统计 ==================== */(function () {
     'use strict';
 
-    const VERSION = '2.2.8';
+    const VERSION = '2.3.0';
     const TAG = '[资产统计]';
     const BOOT_MS = 500;
     const MAX_ROWS = 200;
@@ -1971,7 +1973,7 @@
 /* ==================== 模块 3：历史记录估值 ==================== */(function () {
     'use strict';
 
-    const VERSION = '2.2.8';
+    const VERSION = '2.3.0';
     const TAG = '[历史记录估值]';
     const KEY = 'nkr_span';
     const BOOT_MS = 500;
@@ -2947,7 +2949,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '2.2.8';
+    const VERSION = '2.3.0';
     const TAG = '[通用功能]';
     const AUTO_KEY = 'nkgu_auto_market_day';
     const UPDATE_URL = 'https://raw.githubusercontent.com/keratin98/nekoidle-tools/latest/%E4%BC%B0%E5%80%BC%E5%B7%A5%E8%89%BA.user.js';
@@ -3307,7 +3309,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '2.2.8';
+    const VERSION = '2.3.0';
     const TAG = '[市场收购价]';
     const AUTO_MS = 5 * 60 * 1000;
     const BOOT_MS = 500;
@@ -3522,13 +3524,535 @@
 
     console.log(TAG, 'v' + VERSION + ' 已加载（只读）');
 })();
+/* ==================== 模块 6：研究效率 ==================== */
+(function () {
+    'use strict';
+
+    const VERSION = '2.3.0';
+    const TAG = '[研究效率]';
+    const KEY = 'nkr_span';
+    const BOOT_MS = 500;
+    const SPANS = [
+        { v: 60, label: '1 分钟' },
+        { v: 600, label: '10 分钟' },
+        { v: 3600, label: '60 分钟' },
+        { v: 36000, label: '10 小时' },
+        { v: 86400, label: '1 天' }
+    ];
+
+    if (window.__NK_RESEARCH_EFFICIENCY__) {
+        console.warn(TAG, '已经加载过，跳过这一次重复注入');
+        return;
+    }
+
+    /* 仅建模用户列出的经典路径；数据来自 Data.items / Data.actions / Data.cookingRecipes */
+    const PATHS = [
+        { id: 'wool-white', group: '工艺研究报告', label: '白色猫毛 → 毛线团', category: 'craft', reportId: 9615, sourceItemId: 1001, craftActionId: 4001, craftItemId: 6001, gatherActionId: 1001, reportQty: 2 },
+        { id: 'wool-blue', group: '工艺研究报告', label: '蓝色猫毛 → 蓝色毛线团', category: 'craft', reportId: 9615, sourceItemId: 1002, craftActionId: 4003, craftItemId: 6003, gatherActionId: 1002, reportQty: 2 },
+        { id: 'wool-pink', group: '工艺研究报告', label: '粉色猫毛 → 粉色毛线团', category: 'craft', reportId: 9615, sourceItemId: 1003, craftActionId: 4005, craftItemId: 6005, gatherActionId: 1003, reportQty: 3 },
+        { id: 'hair-white', group: '梳毛研究报告', label: '白色猫毛直接研究', category: 'direct', reportId: 9610, sourceItemId: 1001, gatherActionId: 1001, reportQty: 1 },
+        { id: 'hair-blue', group: '梳毛研究报告', label: '蓝色猫毛直接研究', category: 'direct', reportId: 9610, sourceItemId: 1002, gatherActionId: 1002, reportQty: 2 },
+        { id: 'hair-pink', group: '梳毛研究报告', label: '粉色猫毛直接研究', category: 'direct', reportId: 9610, sourceItemId: 1003, gatherActionId: 1003, reportQty: 3 },
+        { id: 'cook-jelly', group: '烹饪研究报告', label: '瓷纹莓果冻', category: 'cook', reportId: 9616, sourceItemId: 4010, recipeId: 49, reportQty: 2 },
+        { id: 'eco-honey', group: '织光草原调查笔记', label: '荧光蜜', category: 'collect', reportId: 9612, sourceItemId: 2011, gatherActionId: 2007, reportQty: 2 },
+        { id: 'eco-crystal', group: '织光草原调查笔记', label: '晶冠原木', category: 'collect', reportId: 9612, sourceItemId: 2111, gatherActionId: 2010, reportQty: 3 },
+        { id: 'tiya-greenberry', group: '提亚瓦特星调查笔记', label: '青树莓（青莓树）', category: 'collect', reportId: 9613, sourceItemId: 2021, gatherActionId: 2012, reportQty: 3 },
+        { id: 'tiya-sea', group: '提亚瓦特星调查笔记', label: '水露花（塞壬海原）', category: 'collect', reportId: 9613, sourceItemId: 2022, gatherActionId: 2013, reportQty: 3 },
+        { id: 'tiya-port', group: '提亚瓦特星调查笔记', label: '霓裳果（丽月港）', category: 'collect', reportId: 9613, sourceItemId: 2023, gatherActionId: 2014, reportQty: 3 },
+        { id: 'cloud-lark', group: '云憩星调查笔记', label: '云雀蛋（云雀巢）', category: 'collect', reportId: 9614, sourceItemId: 2031, gatherActionId: 2017, reportQty: 4 }
+    ];
+
+    const state = { span: 60, sec: null, rows: [] };
+    let documentSpanListener = false;
+
+    function esc(text) {
+        return String(text == null ? '' : text)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    function num(value, fallback) {
+        const n = Number(value);
+        return isFinite(n) ? n : (Number(fallback) || 0);
+    }
+
+    function fmt(value, digits) {
+        const n = Number(value);
+        if (!isFinite(n)) return '0';
+        const d = digits == null ? 2 : digits;
+        return n.toLocaleString('zh-CN', { minimumFractionDigits: d, maximumFractionDigits: d });
+    }
+
+    function ceilCount(value) {
+        const n = num(value, 0);
+        return n > 0 ? Math.ceil(n) : 0;
+    }
+
+    function dataSrc() {
+        try {
+            return (typeof Data !== 'undefined' && Data && Data.items) ? Data : null;
+        } catch (e) { return null; }
+    }
+
+    function itemDef(id) {
+        const D = dataSrc();
+        return D && D.items ? D.items[id] : null;
+    }
+
+    function actionDef(id) {
+        const D = dataSrc();
+        return D && D.actions ? D.actions[id] : null;
+    }
+
+    function recipeDef(id) {
+        const D = dataSrc();
+        return D && D.cookingRecipes ? D.cookingRecipes[id] : null;
+    }
+
+    function getGame() {
+        try {
+            if (typeof UI !== 'undefined' && UI.game) return UI.game;
+        } catch (e) { /* 忽略 */ }
+        try {
+            if (typeof game !== 'undefined' && game) return game;
+        } catch (e) { /* 忽略 */ }
+        return null;
+    }
+
+    function getUI() {
+        try {
+            return (typeof UI !== 'undefined') ? UI : null;
+        } catch (e) { return null; }
+    }
+
+    function call(obj, name, args, fallback) {
+        try {
+            if (obj && typeof obj[name] === 'function') {
+                const value = obj[name].apply(obj, args || []);
+                return (value === undefined || value === null) ? fallback : value;
+            }
+        } catch (e) { /* 回退 */ }
+        return fallback;
+    }
+
+    function loadSpan() {
+        let value = 60;
+        try {
+            if (typeof Utils !== 'undefined' && typeof Utils.getData === 'function') {
+                value = Utils.getData(KEY, 60);
+            } else {
+                const raw = localStorage.getItem(KEY);
+                value = raw == null ? 60 : JSON.parse(raw);
+            }
+        } catch (e) { /* 使用默认值 */ }
+        value = Number(value);
+        return SPANS.some(s => s.v === value) ? value : 60;
+    }
+
+    function saveSpan(value) {
+        try {
+            if (typeof Utils !== 'undefined' && typeof Utils.setData === 'function') {
+                Utils.setData(KEY, value);
+            } else {
+                localStorage.setItem(KEY, String(value));
+            }
+        } catch (e) { /* 忽略 */ }
+    }
+
+    function facilityForAction(g, action) {
+        const viaGame = num(call(g, 'getResearchFacilityIdForAction', [action], 0), 0);
+        if (viaGame) return viaGame;
+        const act = num(action && action.action, 0);
+        if (act === 1) return 1;
+        if (act === 6) return 11;
+        if (act === 2) {
+            const planet = num(action && action.planet, 0);
+            return (planet >= 1 && planet <= 4) ? planet + 1 : 0;
+        }
+        return 0;
+    }
+
+    function efficiency(g, type, facility) {
+        const value = num(call(g, 'getEfficiency', [type, facility], 1), 1);
+        return value > 0 ? value : 1;
+    }
+
+    function actionTimeRate(u, action) {
+        const act = num(action && action.action, 0);
+        if (!u || typeof u.getActionLevelState !== 'function' || [1, 2, 6].indexOf(act) < 0) return 1;
+        try {
+            const value = num((u.getActionLevelState(action) || {}).timeRate, 1);
+            return value > 0 ? value : 1;
+        } catch (e) { return 1; }
+    }
+
+    function cookTimeRate(u, recipe) {
+        if (!u || typeof u.getCookingLevelState !== 'function') return 1;
+        try {
+            const value = num((u.getCookingLevelState(recipe) || {}).timeRate, 1);
+            return value > 0 ? value : 1;
+        } catch (e) { return 1; }
+    }
+
+    function actionTimeSec(g, u, action) {
+        if (!action) return 0;
+        const base = num(action.time, 0) / 1000;
+        if (!(base > 0)) return 0;
+        return base / efficiency(g, num(action.type, 0), facilityForAction(g, action)) * actionTimeRate(u, action);
+    }
+
+    function cookTimeSec(g, u, recipe) {
+        if (!recipe) return 0;
+        const base = num(recipe.time, 0) / 1000;
+        if (!(base > 0)) return 0;
+        return base / efficiency(g, 9, 12) * cookTimeRate(u, recipe);
+    }
+
+    function researchTimeSec(g, def) {
+        const over = num(call(g, 'getAlchemyOverLevelMultiplier', [num(def && def.grade, 1)], 1), 1);
+        const divisor = efficiency(g, 10, 13) * (over > 0 ? over : 1);
+        return divisor > 0 ? 8 / divisor : 8;
+    }
+
+    function researchSuccess(g, def) {
+        const pct = num(call(g, 'alchemyGetSuccessRate', [num(def && def.grade, 1)], 100), 100);
+        const rate = pct > 0 ? pct / 100 : 1;
+        return Math.max(0.01, Math.min(1, rate));
+    }
+
+    function productMultiplier(g, facility, extraPct) {
+        const pct = num(call(g, 'getResearchEffectPct', [facility, 'product'], 0), 0) + num(extraPct, 0);
+        return (100 + Math.max(0, pct)) / 100;
+    }
+
+    function rewardMid(reward) {
+        if (!reward) return 0;
+        const hasNum = reward.num !== undefined && reward.num !== null;
+        const min = num(hasNum ? reward.num : reward.min, 0);
+        const max = num(hasNum ? reward.num : reward.max, min);
+        return (min + max) / 2;
+    }
+
+    function findReward(list, itemId) {
+        if (!Array.isArray(list)) return null;
+        for (let i = 0; i < list.length; i++) {
+            if (num(list[i] && list[i].itemId, 0) === num(itemId, 0)) return list[i];
+        }
+        return null;
+    }
+
+    function expectedActionYield(g, u, action, itemId) {
+        if (!action) return 0;
+        const reward = findReward(action.rewards, itemId);
+        let base = rewardMid(reward);
+        if (!(base > 0)) return 0;
+        const act = num(action.action, 0);
+        let extraPct = 0;
+        if (act === 1 || act === 2) {
+            extraPct = num(call(u, 'getRewardBonusEffect', ['collect'], 0), 0);
+            base *= num(call(g, 'getOverLevelProductMultiplier', [action], 1), 1);
+        }
+        return base * productMultiplier(g, facilityForAction(g, action), extraPct);
+    }
+
+    function expectedRecipeYield(g, recipe, itemId) {
+        if (!recipe) return 0;
+        const base = rewardMid(findReward(recipe.rewards, itemId));
+        if (!(base > 0)) return 0;
+        return base * productMultiplier(g, 12, 0);
+    }
+
+    function researchItemId(path) {
+        return path.category === 'craft' ? path.craftItemId : path.sourceItemId;
+    }
+
+    function reportQuantity(path) {
+        const def = itemDef(researchItemId(path));
+        const qty = num(def && def.research && def.research.quantity, 0);
+        return qty > 0 ? qty : num(path.reportQty, 1);
+    }
+
+    function analyze(path, g, u) {
+        const def = itemDef(researchItemId(path)) || {};
+        const reportDef = itemDef(path.reportId) || {};
+        const qty = reportQuantity(path);
+        const success = researchSuccess(g, def);
+        const researchCount = 1 / (qty * success);
+        const researchSec = researchTimeSec(g, def);
+        const steps = [];
+
+        if (path.category === 'craft') {
+            const craft = actionDef(path.craftActionId);
+            const gather = actionDef(path.gatherActionId);
+            const craftYield = expectedActionYield(g, u, craft, path.craftItemId);
+            const craftCount = craftYield > 0 ? researchCount / craftYield : 0;
+            let need = 3;
+            const requirements = craft && Array.isArray(craft.requirements) ? craft.requirements : [];
+            for (let i = 0; i < requirements.length; i++) {
+                if (num(requirements[i] && requirements[i].itemId, 0) === num(path.sourceItemId, 0)) {
+                    need = num(requirements[i].quantity, 3);
+                    break;
+                }
+            }
+            const gatherYield = expectedActionYield(g, u, gather, path.sourceItemId);
+            const gatherCount = gatherYield > 0 ? craftCount * need / gatherYield : 0;
+            steps.push({ label: (gather && gather.name) || '梳毛', kind: 'action', count: gatherCount, sec: actionTimeSec(g, u, gather) });
+            steps.push({ label: (craft && craft.name) || '生产', kind: 'craft', count: craftCount, sec: actionTimeSec(g, u, craft) });
+        } else if (path.category === 'cook') {
+            const recipe = recipeDef(path.recipeId);
+            const cookYield = expectedRecipeYield(g, recipe, path.sourceItemId);
+            const cookCount = cookYield > 0 ? researchCount / cookYield : 0;
+            steps.push({ label: (recipe && recipe.name) || '烹饪', kind: 'cook', count: cookCount, sec: cookTimeSec(g, u, recipe) });
+        } else {
+            const gather = actionDef(path.gatherActionId);
+            const gatherYield = expectedActionYield(g, u, gather, path.sourceItemId);
+            const gatherCount = gatherYield > 0 ? researchCount / gatherYield : 0;
+            steps.push({ label: (gather && gather.name) || '采集', kind: 'action', count: gatherCount, sec: actionTimeSec(g, u, gather) });
+        }
+
+        steps.push({ label: '研究 ' + ((def && def.name) || path.sourceItemId), kind: 'research', count: researchCount, sec: researchSec });
+
+        let secPerReport = 0;
+        steps.forEach(s => { secPerReport += num(s.count, 0) * num(s.sec, 0); });
+
+        return {
+            path: path,
+            reportName: (reportDef && reportDef.name) || ('报告 ' + path.reportId),
+            reportQty: qty,
+            success: success,
+            steps: steps,
+            secPerReport: secPerReport
+        };
+    }
+
+    function injectCSS() {
+        if (document.getElementById('nke-style')) return;
+        const st = document.createElement('style');
+        st.id = 'nke-style';
+        st.textContent = `
+.nke-section { gap: 10px; }
+.nke-section .setting-item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.nke-section .setting-name { flex: 0 0 auto; }
+.nke-section .setting-input { flex: 0 1 160px; min-width: 0; }
+.nke-span-select { width: 100%; min-width: 0; background: rgba(0, 0, 0, .35); border: 1px solid rgba(var(--r), var(--g), var(--b), .3); border-radius: 4px; color: inherit; padding: 5px 8px; font-size: 13px; font-family: inherit; outline: none; }
+.nke-span-select:focus { border-color: #74F9BC; }
+.nke-btn { padding: 5px 10px; font-size: 12px; cursor: pointer; }
+.nke-table { border: 1px solid rgba(var(--r), var(--g), var(--b), .22); border-radius: 4px; overflow: hidden; }
+.nke-head, .nke-row { display: grid; grid-template-columns: minmax(150px, 1.5fr) 76px 86px 96px minmax(180px, 1.4fr); gap: 8px; align-items: center; padding: 6px 8px; }
+.nke-head { background: rgba(0, 0, 0, .28); font-size: 11px; opacity: .65; }
+.nke-row { font-size: 12px; border-top: 1px solid rgba(var(--r), var(--g), var(--b), .14); }
+.nke-row:nth-child(odd) { background: rgba(255, 255, 255, .025); }
+.nke-path { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.nke-group { font-size: 10px; opacity: .55; }
+.nke-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nke-num { font-variant-numeric: tabular-nums; }
+.nke-rate { color: #74F9BC; font-weight: 600; font-variant-numeric: tabular-nums; }
+.nke-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.nke-step { padding: 1px 5px; border-radius: 3px; background: rgba(116, 249, 188, .08); white-space: nowrap; }
+.nke-step b { color: #74F9BC; font-variant-numeric: tabular-nums; }
+.nke-steps i { font-style: normal; opacity: .4; }
+.nke-status, .nke-hint { font-size: 11px; opacity: .62; line-height: 1.6; }
+@media (max-width: 900px) {
+    .nke-head { display: none; }
+    .nke-row { grid-template-columns: 1fr; gap: 4px; }
+}
+`;
+        document.head.appendChild(st);
+    }
+
+    function syncSelects() {
+        if (!state.sec) return;
+        const own = state.sec.querySelector('.nke-span-select');
+        if (own && num(own.value, 0) !== state.span) own.value = String(state.span);
+        const others = document.querySelectorAll('.nkr-span-select');
+        for (let i = 0; i < others.length; i++) {
+            if (num(others[i].value, 0) === state.span) continue;
+            others[i].value = String(state.span);
+            try {
+                others[i].dispatchEvent(new Event('change', { bubbles: true }));
+            } catch (e) { /* 老浏览器忽略 */ }
+        }
+    }
+
+    function onSpanChange(event) {
+        const target = event && event.target;
+        if (!target || !target.matches || !target.matches('.nkr-span-select')) return;
+        const value = num(target.value, 0);
+        if (!SPANS.some(s => s.v === value) || value === state.span) return;
+        state.span = value;
+        if (state.sec) {
+            const own = state.sec.querySelector('.nke-span-select');
+            if (own) own.value = String(value);
+        }
+        render();
+    }
+
+    function setStatus(text) {
+        if (!state.sec) return;
+        const el = state.sec.querySelector('.nke-status');
+        if (el) el.textContent = text;
+    }
+
+    function render() {
+        const sec = state.sec;
+        if (!sec) return;
+        const g = getGame();
+        const u = getUI();
+        const rows = [];
+
+        PATHS.forEach(path => {
+            const result = analyze(path, g, u);
+            const target = result.secPerReport > 0 ? Math.floor(state.span / result.secPerReport) : 0;
+            const perMin = result.secPerReport > 0 ? 60 / result.secPerReport : 0;
+            let total = 0;
+            const stepHtml = result.steps.map(step => {
+                const count = ceilCount(num(step.count, 0) * target);
+                total += count * num(step.sec, 0);
+                return '<span class="nke-step" title="期望 ' + fmt(step.count, 2) + ' 次"><b>' + fmt(count, 0) + '</b>×' + esc(step.label) + '</span>';
+            }).join('<i>→</i>');
+            rows.push(
+                '<div class="nke-row">' +
+                    '<div class="nke-path"><span class="nke-group">' + esc(result.reportName) + '</span><span class="nke-label">' + esc(path.label) + '</span></div>' +
+                    '<div class="nke-num">' + fmt(target, 0) + ' 份</div>' +
+                    '<div class="nke-num nke-rate">' + fmt(perMin, 2) + ' 份/分</div>' +
+                    '<div class="nke-num">' + fmt(total, 1) + ' 秒</div>' +
+                    '<div class="nke-steps">' + (stepHtml || '<span>—</span>') + '</div>' +
+                '</div>'
+            );
+        });
+
+        const host = sec.querySelector('.nke-table-host');
+        if (host) {
+            host.innerHTML =
+                '<div class="nke-table">' +
+                    '<div class="nke-head"><span>路径</span><span>目标份数</span><span>每分钟</span><span>串行耗时</span><span>步骤次数</span></div>' +
+                    rows.join('') +
+                '</div>';
+        }
+        state.rows = rows;
+        setStatus(g
+            ? '当前角色期望：随机产出取区间中点，计入产出/效率/越级/研究成功率；研究副产 9617 不计。只读，不执行游戏操作。'
+            : '未读取到角色状态，已按基础数据计算；进入游戏并刷新页面后会读取当前角色期望。');
+    }
+
+    function buildSection() {
+        const sec = document.createElement('div');
+        sec.className = 'neon-section nke-section';
+        sec.innerHTML = `
+            <div class="section-title">研究效率</div>
+            <div class="setting-item">
+                <div class="setting-name">单位时间段</div>
+                <div class="setting-input">
+                    <select class="nke-span-select">
+                        ${SPANS.map(s => '<option value="' + s.v + '">' + esc(s.label) + '</option>').join('')}
+                    </select>
+                </div>
+                <button class="btn nke-btn nke-refresh" type="button">重新计算</button>
+            </div>
+            <div class="nke-status"></div>
+            <div class="nke-table-host"></div>
+            <div class="nke-hint">按当前角色期望估算经典路径：梳毛→毛线团→研究、猫毛直接研究、烹饪瓷纹莓果冻、采集物直接研究。时间段与「历史记录估值」共用 nkr_span；步骤耗时串行累计，次数为期望次数向上取整。随机产出按 min~max 中点，研究基础耗时 8 秒并计入当前研究成功率；不展开食材/原料的二次生产，不计入生产多倍批量，不计入研究副产 9617。</div>
+        `;
+        const sel = sec.querySelector('.nke-span-select');
+        sel.value = String(state.span);
+        sel.addEventListener('change', () => {
+            const value = num(sel.value, 60);
+            state.span = SPANS.some(s => s.v === value) ? value : 60;
+            saveSpan(state.span);
+            syncSelects();
+            render();
+        });
+        const refresh = sec.querySelector('.nke-refresh');
+        if (refresh) refresh.addEventListener('click', render);
+        return sec;
+    }
+
+    function injectInto(page) {
+        if (!page || typeof page.querySelector !== 'function') return;
+        const content = page.querySelector('.setting-content');
+        if (!content || content.querySelector('.nke-section')) return;
+        const sec = buildSection();
+        content.appendChild(sec);
+        state.sec = sec;
+        render();
+    }
+
+    function wrapUI() {
+        if (typeof UI === 'undefined' || typeof UI.updateSettingPage !== 'function') return false;
+        if (UI.updateSettingPage.__nke) return true;
+        const orig = UI.updateSettingPage;
+        const wrapped = function (type, page) {
+            const result = orig.apply(this, arguments);
+            try {
+                if (type === 'other') injectInto(page);
+            } catch (err) {
+                console.warn(TAG, '注入研究效率面板失败', err);
+            }
+            return result;
+        };
+        wrapped.__nke = true;
+        UI.updateSettingPage = wrapped;
+        return true;
+    }
+
+    function scan() {
+        if (!wrapUI()) return false;
+        const contents = document.querySelectorAll('.setting-page .setting-content');
+        let target = null;
+        contents.forEach(c => {
+            if (c.querySelector('.redeem-code')) target = c;
+        });
+        if (!target) return false;
+        injectInto(target);
+        if (state.sec === target.querySelector('.nke-section')) render();
+        return true;
+    }
+
+    injectCSS();
+    state.span = loadSpan();
+    if (!documentSpanListener) {
+        document.addEventListener('change', onSpanChange, true);
+        documentSpanListener = true;
+    }
+
+    let attempts = 0;
+    function boot() {
+        if (scan()) {
+            console.log(TAG, 'v' + VERSION + ' 面板已加载（只读）');
+            return true;
+        }
+        return false;
+    }
+
+    if (!boot()) {
+        const timer = setInterval(() => {
+            attempts++;
+            if (boot() || attempts >= 120) clearInterval(timer);
+        }, BOOT_MS);
+    }
+
+    window.__NK_RESEARCH_EFFICIENCY__ = {
+        version: VERSION,
+        paths: PATHS.map(p => p.id),
+        getSpan: () => state.span,
+        analyze: id => {
+            const path = PATHS.find(p => p.id === id);
+            return path ? analyze(path, getGame(), getUI()) : null;
+        },
+        render: render
+    };
+
+    console.log(TAG, 'v' + VERSION + ' 已加载（只读）');
+})();
+
 /* ==================== 合并入口 ==================== */
 window.__NK_GUJI_GONGYI__ = {
-    version: '2.2.8',
+    version: '2.3.0',
     craft: window.__NK_CRAFTLIMIT__ || null,
     assets: window.__NK_ASSETS__ || null,
     record: window.__NK_RECORDVALUE__ || null,
     market: window.__NK_MARKET__ || null,
     update: window.__NK_GUJI_UPDATE__ || null,
-    marketPrice: window.__NK_MARKET_PRICE__ || null
+    marketPrice: window.__NK_MARKET_PRICE__ || null,
+    research: window.__NK_RESEARCH_EFFICIENCY__ || null
 };
