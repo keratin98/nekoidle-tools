@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         估值工艺
 // @namespace    nekoidle.suite
-// @version      2.2.7
-// @description  只读工具集合：加工上限、资产统计、历史记录估值。市场图标显示原始最低收购价；行情每 5 分钟自动刷新。修复 v2.2.6 过渡空壳导致功能丢失；恢复完整脚本并保持稳定更新地址。不会自动点击、不会进行游戏操作。
+// @version      2.2.8
+// @description  只读工具集合：加工上限、资产统计、历史记录估值。市场图标显示原始最低收购价；行情每 5 分钟自动刷新。修复任务直接产出喵点未计入收益；检查更新栏目支持页内检查版本。不会自动点击、不会进行游戏操作。
 // @author       NEKOIDLE 数据包
 // @match        https://nekoidle.com/*
 // @match        https://www.nekoidle.com/*
@@ -13,7 +13,7 @@
 // @downloadURL  https://raw.githubusercontent.com/keratin98/nekoidle-tools/latest/%E4%BC%B0%E5%80%BC%E5%B7%A5%E8%89%BA.user.js
 // ==/UserScript==
 /*
- * 估值工艺 v2.2.7
+ * 估值工艺 v2.2.8
  * ────────────────────────────────────────────────
  * 只读脚本，内部保留五个相互独立的模块：
  *   1. 加工上限（nkc-）：生产 / 烹饪 / 炼金上限与预计耗时
@@ -29,12 +29,13 @@
  * v2.2.5 修正（已继承）：首次 bulk 行情为空时不标记当日已完成，自动重试；市场页渲染后补装饰；用缓存条数判断刷新成功，无买单时不反复刷新；游戏 WebSocket 未 OPEN 时不发送行情请求，避免「连接状态：NULL」弹窗。
  * v2.2.6 更新：@updateURL/@downloadURL 改为稳定的 latest 标签地址，不再随版本号换文件名。
  * v2.2.7 修复：v2.2.6 过渡版本误用空壳导致功能丢失；本版恢复完整脚本，旧地址与稳定地址均提供完整内容。
+ * v2.2.8 修复：任务直接产出喵点（物品 ID 1）时，历史记录估值按 1:1 计入收益；检查更新栏目增加页内版本检查（稳定地址读不到时自动改用 GitHub API / jsDelivr）。
  * 详细变更记录见同目录「更新日志.md」。
  */
 /* ==================== 模块 1：加工上限 ==================== */(function () {
     'use strict';
 
-    const VERSION = '2.2.7';
+    const VERSION = '2.2.8';
     const TAG = '[加工上限]';
     const DEBOUNCE = 180;
     const RESCAN_MS = 4000;
@@ -945,7 +946,7 @@
 /* ==================== 模块 2：资产统计 ==================== */(function () {
     'use strict';
 
-    const VERSION = '2.2.7';
+    const VERSION = '2.2.8';
     const TAG = '[资产统计]';
     const BOOT_MS = 500;
     const MAX_ROWS = 200;
@@ -1970,7 +1971,7 @@
 /* ==================== 模块 3：历史记录估值 ==================== */(function () {
     'use strict';
 
-    const VERSION = '2.2.7';
+    const VERSION = '2.2.8';
     const TAG = '[历史记录估值]';
     const KEY = 'nkr_span';
     const BOOT_MS = 500;
@@ -2428,9 +2429,15 @@
         return (isFinite(v) && v > 0) ? v : 0;
     }
 
+    /* 喵点是计价货币，直接按 1:1 计入收益，不参与市场/出售价估算 */
+    const MIAO_ID = 1;
+
     /* 统一估值信息：市场价已扣 2% 税；better 表示净价高于出售价 */
     function valueInfoOf(id) {
         const def = itemDef(id);
+        if (def && Number(def.id) === MIAO_ID) {
+            return { unit: 1, better: false, hasMarket: false };
+        }
         const sell = sellValue(def);
         const mk = market();
         return mk ? mk.valueInfo(id, sell) : { unit: sell, better: false, hasMarket: false };
@@ -2702,7 +2709,7 @@
             '估值口径：' + (state.mode === 'market'
                 ? '收购价×98%（+0 优先，否则取有收购等级的最低价；无收购或行情不可用时回退出售价；净价高于出售价时图标标签变绿并显示净价数字）'
                 : '直接售卖价'),
-            '不可交易物品记 0；收益为产出物品价值，净收益已扣除消耗物品价值'
+            '喵点按 1:1 计入；其他不可交易物品记 0；收益为产出物品价值，净收益已扣除消耗物品价值'
         ].join('\n');
 
         decorateItemValues(el);
@@ -2760,7 +2767,7 @@
                 <button class="btn nkr-refresh-btn" type="button">刷新行情</button>
             </div>
             <div class="nkr-market-status"></div>
-            <div class="nkr-hint">日志卡片右上角显示每单位时间段的执行次数、获得经验与收益；有消耗的记录会额外显示净收益。记录内物品图标左上角显示总价；净价高于出售价时标签变绿，并在左下角只显示净价数字。市场价格按收购价扣 2% 税计算（+0 优先，否则取有收购等级的最低价；无收购或行情不可用时回退出售价），不可交易物品记 0。行情与资产统计助手共用，只拉一次，手动刷新间隔至少 30 秒。</div>
+            <div class="nkr-hint">日志卡片右上角显示每单位时间段的执行次数、获得经验与收益；有消耗的记录会额外显示净收益。记录内物品图标左上角显示总价；净价高于出售价时标签变绿，并在左下角只显示净价数字。市场价格按收购价扣 2% 税计算（+0 优先，否则取有收购等级的最低价；无收购或行情不可用时回退出售价）；喵点按 1:1 计入，其他不可交易物品记 0。行情与资产统计助手共用，只拉一次，手动刷新间隔至少 30 秒。</div>
         `;
         const sel = sec.querySelector('.nkr-span-select');
         sel.value = String(state.span);
@@ -2940,10 +2947,11 @@
 (function () {
     'use strict';
 
-    const VERSION = '2.2.7';
+    const VERSION = '2.2.8';
     const TAG = '[通用功能]';
     const AUTO_KEY = 'nkgu_auto_market_day';
     const UPDATE_URL = 'https://raw.githubusercontent.com/keratin98/nekoidle-tools/latest/%E4%BC%B0%E5%80%BC%E5%B7%A5%E8%89%BA.user.js';
+    const MIRROR_URL = 'https://cdn.jsdelivr.net/gh/keratin98/nekoidle-tools@main/' + encodeURIComponent('估值工艺.user.js');
     const BOOT_MS = 500;
 
     if (window.__NK_GUJI_UPDATE__) {
@@ -2954,7 +2962,7 @@
     const state = {
         sec: null,
         autoText: '首次进入行情：等待游戏数据…',
-        updateText: '更新检查由 Tampermonkey 自动完成'
+        updateText: '由 Tampermonkey 自动检查更新，也可点击「检查更新」查看远程版本'
     };
     let autoAttempts = 0;
     const AUTO_MAX_ATTEMPTS = 3;
@@ -2982,6 +2990,128 @@
         state.updateText = text;
         const el = state.sec && state.sec.querySelector('.nkgu-status');
         if (el) el.textContent = text;
+    }
+
+    /* 页内检查更新：只读取远程版本号，不自动安装；真正的安装仍交给 Tampermonkey */
+    function parseRemoteVersion(text) {
+        const m = String(text || '').match(/\/\/\s*@version\s+([^\s]+)/);
+        return m ? m[1].trim() : '';
+    }
+
+    function cmpVersion(a, b) {
+        const pa = String(a || '').split(/[.\-+]/).map(v => parseInt(v, 10) || 0);
+        const pb = String(b || '').split(/[.\-+]/).map(v => parseInt(v, 10) || 0);
+        const len = Math.max(pa.length, pb.length);
+        for (let i = 0; i < len; i++) {
+            const x = pa[i] || 0;
+            const y = pb[i] || 0;
+            if (x !== y) return x > y ? 1 : -1;
+        }
+        return 0;
+    }
+
+    let checking = false;
+
+    /* 依次尝试多个读取源：raw 在部分网络会被阻断，失败后自动换 GitHub API / jsDelivr */
+    function versionSources() {
+        const bust = 'nkgu_check=' + Date.now();
+        return [
+            {
+                name: '稳定地址',
+                url: UPDATE_URL + (UPDATE_URL.indexOf('?') === -1 ? '?' : '&') + bust,
+                timeout: 8000
+            },
+            {
+                name: 'GitHub API',
+                url: 'https://api.github.com/repos/keratin98/nekoidle-tools/contents/' +
+                    encodeURIComponent('估值工艺.user.js') + '?ref=latest&' + bust,
+                headers: { Accept: 'application/vnd.github.raw' },
+                timeout: 15000
+            },
+            {
+                name: 'jsDelivr',
+                url: MIRROR_URL + (MIRROR_URL.indexOf('?') === -1 ? '?' : '&') + bust,
+                timeout: 10000
+            }
+        ];
+    }
+
+    function fetchRemoteVersion(src) {
+        return new Promise((resolve, reject) => {
+            const controller = typeof AbortController === 'function' ? new AbortController() : null;
+            const timer = controller ? setTimeout(() => controller.abort(), src.timeout) : null;
+            const opts = { cache: 'no-store' };
+            if (src.headers) opts.headers = src.headers;
+            if (controller) opts.signal = controller.signal;
+
+            fetch(src.url, opts)
+                .then(res => {
+                    if (!res.ok) throw new Error('HTTP ' + res.status);
+                    return res.text();
+                })
+                .then(text => {
+                    if (timer) clearTimeout(timer);
+                    const v = parseRemoteVersion(text);
+                    if (!v) throw new Error('未读取到版本号');
+                    resolve(v);
+                })
+                .catch(err => {
+                    if (timer) clearTimeout(timer);
+                    reject(err);
+                });
+        });
+    }
+
+    function checkForUpdate() {
+        if (checking) return;
+        const btn = state.sec && state.sec.querySelector('.nkgu-check');
+        const oldText = btn ? btn.textContent : '';
+        checking = true;
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = '检查中…';
+        }
+        setUpdateText('正在检查更新…');
+
+        const finish = text => {
+            checking = false;
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = oldText || '检查更新';
+            }
+            setUpdateText(text);
+        };
+
+        if (typeof fetch !== 'function') {
+            finish('当前环境不支持页内检查，请点击「打开脚本地址」查看');
+            return;
+        }
+
+        const sources = versionSources();
+        const failed = [];
+        let idx = 0;
+
+        const next = () => {
+            if (idx >= sources.length) {
+                if (failed.length) console.warn(TAG, '检查更新：所有更新源均失败', failed);
+                finish('检查失败：所有更新源都无法读取，请点击「打开脚本地址」或「备用地址」手动查看');
+                return;
+            }
+            const src = sources[idx++];
+            setUpdateText('正在检查更新（' + src.name + '）…');
+            fetchRemoteVersion(src).then(remote => {
+                if (cmpVersion(remote, VERSION) > 0) {
+                    finish('发现新版本 v' + remote + '（当前 v' + VERSION + '），请点击「打开脚本地址」更新；打不开时用「备用地址」');
+                } else {
+                    finish('已是最新版本 v' + VERSION);
+                }
+            }, err => {
+                failed.push(src.name + '：' + (err && err.message ? err.message : String(err)));
+                next();
+            });
+        };
+
+        next();
     }
 
     function market() {
@@ -3083,15 +3213,23 @@
                 <div class="setting-name">脚本地址</div>
                 <div class="setting-input"><a class="nkgu-link" href="${UPDATE_URL}" target="_blank" rel="noopener">${UPDATE_URL}</a></div>
             </div>
+            <div class="setting-item">
+                <div class="setting-name">备用地址</div>
+                <div class="setting-input"><a class="nkgu-link" href="${MIRROR_URL}" target="_blank" rel="noopener">${MIRROR_URL}</a></div>
+            </div>
             <div class="nkgu-actions">
+                <button class="btn nkgu-btn nkgu-check" type="button">检查更新</button>
                 <a class="btn nkgu-btn" href="${UPDATE_URL}" target="_blank" rel="noopener">打开脚本地址</a>
+                <a class="btn nkgu-btn" href="${MIRROR_URL}" target="_blank" rel="noopener">备用地址</a>
             </div>
             <div class="nkgu-status"></div>
             <div class="nkgu-auto-status"></div>
-            <div class="nkgu-hint">@updateURL 与 @downloadURL 均指向上面的完整脚本文件，更新检查由 Tampermonkey 按其设置自动完成；也可在 Tampermonkey 控制台 → 已安装脚本 → 检查更新手动触发。更新后刷新游戏页生效。首次进入游戏会按自然日自动刷新一次行情；掉线重连不会触发。</div>
+            <div class="nkgu-hint">@updateURL 与 @downloadURL 均指向上面的完整脚本文件，更新检查由 Tampermonkey 按其设置自动完成。「检查更新」只读取远程版本号并提示，不会自动安装：依次尝试稳定地址、GitHub API、jsDelivr，前一个读不到会自动换下一个。部分网络会阻断 raw.githubusercontent.com，此时可用「备用地址」（jsDelivr，可能有约 12 小时缓存延迟）手动安装，或给 Tampermonkey 配置代理。也可在 Tampermonkey 控制台 → 已安装脚本 → 检查更新手动触发。更新后刷新游戏页生效。首次进入游戏会按自然日自动刷新一次行情；掉线重连不会触发。</div>
         `;
         setAutoText(state.autoText);
         setUpdateText(state.updateText);
+        const checkBtn = sec.querySelector('.nkgu-check');
+        if (checkBtn) checkBtn.addEventListener('click', checkForUpdate);
         return sec;
     }
 
@@ -3159,6 +3297,7 @@
         version: VERSION,
         scan: scanSetting,
         autoRefresh: force => autoRefresh(!!force),
+        checkForUpdate: checkForUpdate,
         getStatus: () => ({ auto: state.autoText, update: state.updateText })
     };
 
@@ -3168,7 +3307,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '2.2.7';
+    const VERSION = '2.2.8';
     const TAG = '[市场收购价]';
     const AUTO_MS = 5 * 60 * 1000;
     const BOOT_MS = 500;
@@ -3385,7 +3524,7 @@
 })();
 /* ==================== 合并入口 ==================== */
 window.__NK_GUJI_GONGYI__ = {
-    version: '2.2.7',
+    version: '2.2.8',
     craft: window.__NK_CRAFTLIMIT__ || null,
     assets: window.__NK_ASSETS__ || null,
     record: window.__NK_RECORDVALUE__ || null,
