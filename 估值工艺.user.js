@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         估值工艺
 // @namespace    nekoidle.suite
-// @version      2.3.7
-// @description  只读工具集合：加工上限、资产统计、历史记录估值、研究效率。市场图标显示原始最低收购价；全局行情由「行情拉取」栏目统一管理（上线自动拉取与间隔可选），并展示缓存的左一右一。研究效率按当前角色期望估算经典研究资料路径；炼金耗时计入研究阶差加成；估值方式区分市场售价（左一）与市场销价（右一），历史记录可分开选择生产物/消耗物估值；物品详情可单独拉取行情；工具栏目可折叠；检查更新栏目支持页内检查版本。不会自动点击、不会进行游戏操作。
+// @version      2.3.10
+// @description  只读工具集合：加工上限、资产统计、历史记录估值、研究效率。市场图标显示原始最低收购价；全局行情由「行情拉取」栏目统一管理（上线与定时自动拉取默认均关闭），并展示缓存的左一右一。研究效率按当前角色期望估算经典研究资料路径；炼金耗时计入研究阶差加成；估值方式区分市场售价（左一）与市场销价（右一），历史记录可分开选择生产物/消耗物估值；物品详情可单独拉取行情；工具栏目可折叠；检查更新栏目支持页内检查版本。不会自动点击、不会进行游戏操作。
 // @author       NEKOIDLE 数据包
 // @match        https://nekoidle.com/*
 // @match        https://www.nekoidle.com/*
@@ -13,7 +13,7 @@
 // @downloadURL  https://raw.githubusercontent.com/keratin98/nekoidle-tools/latest/%E4%BC%B0%E5%80%BC%E5%B7%A5%E8%89%BA.user.js
 // ==/UserScript==
 /*
- * 估值工艺 v2.3.7
+ * 估值工艺 v2.3.10
  * ────────────────────────────────────────────────
  * 只读脚本，内部保留七个相互独立的模块：
  *   1. 加工上限（nkc-）：生产 / 烹饪 / 炼金上限与预计耗时
@@ -26,7 +26,7 @@
  *   8. 行情拉取（nkm-）：统一管理全局行情的上线/定时拉取与缓存左一右一展示
  *
  * 资产统计与历史记录估值共用 window.__NK_MARKET__，行情只拉一次。
- * 全局行情仅由「行情拉取」栏目管理（上线自动拉取开关、5/10/30/60 分钟或不自动拉取），其他栏目只读取缓存。
+ * 全局行情仅由「行情拉取」栏目管理（上线自动拉取与定时全局拉取默认均关闭，定时可选 5/10/30/60 分钟或不自动拉取），其他栏目只读取缓存。
  * 市场销价（右一）= 最高求购价（原始价，不扣税）；市场售价（左一）= 最低出售价（原始价，不扣税）；无对应挂单或行情不可用时回退出售价。
  * 市场图标显示的是原始最低收购价，不扣税，仅用于市场界面展示。
  * v2.2.5 修正（已继承）：市场页渲染后补装饰；游戏 WebSocket 未 OPEN 时不发送行情请求，避免「连接状态：NULL」弹窗。
@@ -41,6 +41,9 @@
  * v2.3.5 调整：历史记录估值支持生产物/消耗物分别选择估值方式；物品详情菜单增加「拉取行情」按钮，可单独拉取该物品最新行情。
  * v2.3.6 修复：单物品「拉取行情」仅删除该物品本地缓存并请求单条行情，不再误清整份市场缓存；失败时恢复原缓存。
  * v2.3.7 新增：「行情拉取」栏目统一管理全局行情（上线自动拉取开关、5/10/30/60 分钟或不自动拉取、手动立即拉取、缓存左一右一完整列表与搜索）；其他栏目不再主动拉取行情。
+ * v2.3.8 调整：「上线自动拉取」默认关闭（需手动开启），避免进页面时因整市场行情导致卡顿。
+ * v2.3.9 优化：合并行情到达后的重复全量重算（150ms 防抖）、行情缓存列表默认仅渲染前 50 行且隐藏时不渲染、加工上限与市场标签的 DOM 监听降频。
+ * v2.3.10 调整：「定时全局拉取」默认改为「不自动拉取」；「立即拉取」按钮明确显示 立即拉取 / 拉取中… / 拉取成功 / 拉取失败，成功与失败 10 秒后恢复。
  * 详细变更记录见同目录「更新日志.md」。
  */
 /* ==================== 通用：脚本工具栏目折叠 ==================== */(function () {
@@ -108,10 +111,14 @@
 /* ==================== 模块 1：加工上限 ==================== */(function () {
     'use strict';
 
-    const VERSION = '2.3.7';
+    const VERSION = '2.3.10';
     const TAG = '[加工上限]';
-    const DEBOUNCE = 180;
-    const RESCAN_MS = 4000;
+    const DEBOUNCE = 250;
+    const RESCAN_MS = 15000;
+    const OBS_SELECTORS = [
+        '.active-container', '.active-queue', '.page',
+        '.action-modal-content', '.modal-root', '.cooking-page', '.alchemy-page', '.production-page'
+    ];
 
     // 重复加载保护：两条 @match 同时命中也只跑一份
     if (window.__NK_CRAFTLIMIT__) {
@@ -998,18 +1005,35 @@
         try { decorateAlchemy(g); } catch (e) { /* 忽略 */ }
         try { decorateQueue(g); } catch (e) { /* 忽略 */ }
         try { decorateActive(g); } catch (e) { /* 忽略 */ }
+        watchDom();
+    }
+
+    let domObserver = null;
+    let observedRoots = [];
+    function watchDom() {
+        const roots = OBS_SELECTORS.map(sel => document.querySelector(sel)).filter(Boolean);
+        if (!roots.length) roots.push(document.body);
+        if (!domObserver) {
+            domObserver = new MutationObserver(schedule);
+        } else {
+            const same = roots.length === observedRoots.length &&
+                roots.every((r, i) => r === observedRoots[i]);
+            if (same) return;
+            domObserver.disconnect();
+        }
+        observedRoots = roots;
+        /* 只关心结构变动，不监听倒计时/数字等高频 characterData */
+        roots.forEach(root => {
+            try { domObserver.observe(root, { childList: true, subtree: true }); } catch (e) { /* 忽略 */ }
+        });
     }
 
     function start() {
         if (!document.body) { setTimeout(start, 100); return; }
         injectCSS();
         schedule();
-        try {
-            new MutationObserver(schedule).observe(document.body, {
-                childList: true, subtree: true, characterData: true
-            });
-        } catch (e) { /* 忽略 */ }
-        setInterval(schedule, RESCAN_MS);
+        watchDom();
+        setInterval(() => { if (!document.hidden) schedule(); }, RESCAN_MS);
         document.addEventListener('visibilitychange', schedule);
         console.log(TAG, 'v' + VERSION + ' 已就绪（只读模式）');
     }
@@ -1030,7 +1054,7 @@
 /* ==================== 模块 2：资产统计 ==================== */(function () {
     'use strict';
 
-    const VERSION = '2.3.7';
+    const VERSION = '2.3.10';
     const TAG = '[资产统计]';
     const BOOT_MS = 500;
     const MAX_ROWS = 200;
@@ -1124,7 +1148,19 @@
             return socketPromise;
         }
 
+        let dataEmitTimer = null;
         function emit(reason) {
+            if (reason === 'data') {
+                /* 整批行情与单物品刷新可能连续到达，150ms 内合并为一次重算 */
+                if (dataEmitTimer) return;
+                dataEmitTimer = setTimeout(() => {
+                    dataEmitTimer = null;
+                    listeners.forEach(fn => {
+                        try { fn('data'); } catch (e) { console.warn('[共享行情] 订阅回调失败', e); }
+                    });
+                }, 150);
+                return;
+            }
             listeners.forEach(fn => {
                 try { fn(reason); } catch (e) { console.warn('[共享行情] 订阅回调失败', e); }
             });
@@ -1265,11 +1301,12 @@
                 promise = Promise.resolve(g.loadMarketCache(!!force)).then(() => {
                     st.loading = false;
                     st.promise = null;
+                    /* setMarketCacheAll 包装里已 rebuild + emit('data')，这里不再重复全量重算 */
                     const g2 = game();
-                    if (!rebuild(true) || !g2 || !g2.marketCacheData || !g2.marketCacheData.size) {
+                    if (!g2 || !g2.marketCacheData || !g2.marketCacheData.size) {
                         st.error = true;
+                        emit('status');
                     }
-                    emit('data');
                     return true;
                 }, err => {
                     st.loading = false;
@@ -2131,7 +2168,7 @@
 /* ==================== 模块 3：历史记录估值 ==================== */(function () {
     'use strict';
 
-    const VERSION = '2.3.7';
+    const VERSION = '2.3.10';
     const TAG = '[历史记录估值]';
     const KEY = 'nkr_span';
     const BOOT_MS = 500;
@@ -2233,7 +2270,19 @@
             return socketPromise;
         }
 
+        let dataEmitTimer = null;
         function emit(reason) {
+            if (reason === 'data') {
+                /* 整批行情与单物品刷新可能连续到达，150ms 内合并为一次重算 */
+                if (dataEmitTimer) return;
+                dataEmitTimer = setTimeout(() => {
+                    dataEmitTimer = null;
+                    listeners.forEach(fn => {
+                        try { fn('data'); } catch (e) { console.warn('[共享行情] 订阅回调失败', e); }
+                    });
+                }, 150);
+                return;
+            }
             listeners.forEach(fn => {
                 try { fn(reason); } catch (e) { console.warn('[共享行情] 订阅回调失败', e); }
             });
@@ -2374,11 +2423,12 @@
                 promise = Promise.resolve(g.loadMarketCache(!!force)).then(() => {
                     st.loading = false;
                     st.promise = null;
+                    /* setMarketCacheAll 包装里已 rebuild + emit('data')，这里不再重复全量重算 */
                     const g2 = game();
-                    if (!rebuild(true) || !g2 || !g2.marketCacheData || !g2.marketCacheData.size) {
+                    if (!g2 || !g2.marketCacheData || !g2.marketCacheData.size) {
                         st.error = true;
+                        emit('status');
                     }
-                    emit('data');
                     return true;
                 }, err => {
                     st.loading = false;
@@ -3287,7 +3337,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '2.3.7';
+    const VERSION = '2.3.10';
     const TAG = '[通用功能]';
     const UPDATE_URL = 'https://raw.githubusercontent.com/keratin98/nekoidle-tools/latest/%E4%BC%B0%E5%80%BC%E5%B7%A5%E8%89%BA.user.js';
     const MIRROR_URL = 'https://cdn.jsdelivr.net/gh/keratin98/nekoidle-tools@main/' + encodeURIComponent('估值工艺.user.js');
@@ -3570,7 +3620,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '2.3.7';
+    const VERSION = '2.3.10';
     const TAG = '[市场收购价]';
     const BOOT_MS = 500;
 
@@ -3678,9 +3728,13 @@
         if (observer && observedRoot === root) return;
         if (observer) observer.disconnect();
         observedRoot = root;
+        let obsTimer = null;
         observer = new MutationObserver(() => {
-            if (!document.querySelector('.marketplace-page')) return;
-            decorateMarket();
+            if (obsTimer) return;
+            obsTimer = setTimeout(() => {
+                obsTimer = null;
+                if (document.querySelector('.marketplace-page')) decorateMarket();
+            }, 100);
         });
         observer.observe(root, { childList: true, subtree: true });
     }
@@ -3750,7 +3804,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '2.3.7';
+    const VERSION = '2.3.10';
     const TAG = '[研究效率]';
     const KEY = 'nkr_span';
     const BOOT_MS = 500;
@@ -4277,7 +4331,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '2.3.7';
+    const VERSION = '2.3.10';
     const TAG = '[单物品行情]';
     const STYLE_ID = 'nkm-item-refresh-style';
     const BOOT_MS = 500;
@@ -4438,21 +4492,23 @@
 (function () {
     'use strict';
 
-    const VERSION = '2.3.7';
+    const VERSION = '2.3.10';
     const TAG = '[行情拉取]';
     const STYLE_ID = 'nkm-manage-style';
     const BOOT_MS = 500;
     const MAX_BOOT = 120;
     const TICK_MS = 30000;
     const MIN_MANUAL_GAP_MS = 30000;
+    const BTN_FEEDBACK_MS = 10000;
+    const LIST_LIMIT = 50;
     const AUTO_ON_KEY = 'nkm_auto_on';
     const AUTO_INTERVAL_KEY = 'nkm_auto_min';
     const INTERVALS = [
+        { v: 0, label: '不自动拉取' },
         { v: 5, label: '5 分钟' },
         { v: 10, label: '10 分钟' },
         { v: 30, label: '30 分钟' },
-        { v: 60, label: '60 分钟' },
-        { v: 0, label: '不自动拉取' }
+        { v: 60, label: '60 分钟' }
     ];
 
     if (window.__NK_MARKET_MANAGER__) return;
@@ -4466,7 +4522,11 @@
         lastManualAt: 0,
         launched: false,
         waitingSocket: false,
-        renderTimer: null
+        renderTimer: null,
+        showAll: false,
+        listDirty: false,
+        btnMode: 'idle',
+        btnUntil: 0
     };
     let socketWaiters = [];
     let socketTimer = null;
@@ -4474,17 +4534,17 @@
     function readAutoOn() {
         try {
             const v = localStorage.getItem(AUTO_ON_KEY);
-            if (v === '0' || v === 'false') return false;
-            return true;
-        } catch (e) { return true; }
+            if (v === '1' || v === 'true') return true;
+            return false;
+        } catch (e) { return false; }
     }
 
     function readInterval() {
         let raw = null;
         try { raw = localStorage.getItem(AUTO_INTERVAL_KEY); } catch (e) { /* ignore */ }
-        if (raw === null || raw === '') return 10;
+        if (raw === null || raw === '') return 0;
         const v = Number(raw);
-        return INTERVALS.some(x => x.v === v) ? v : 10;
+        return INTERVALS.some(x => x.v === v) ? v : 0;
     }
 
     function saveAutoOn(v) {
@@ -4496,7 +4556,7 @@
 
     function saveInterval(v) {
         const n = Number(v);
-        state.intervalMin = INTERVALS.some(x => x.v === n) ? n : 10;
+        state.intervalMin = INTERVALS.some(x => x.v === n) ? n : 0;
         try { localStorage.setItem(AUTO_INTERVAL_KEY, String(state.intervalMin)); } catch (e) { /* ignore */ }
         state.lastAutoAt = Date.now();
         updateStatus();
@@ -4540,11 +4600,33 @@
         if (el.textContent !== text) el.textContent = text;
         const btn = state.sec.querySelector('.nkm-manage-pull');
         if (btn) {
-            const cooling = Date.now() - state.lastManualAt < MIN_MANUAL_GAP_MS;
-            const disabled = !!(s && s.loading) || cooling;
+            const now = Date.now();
+            if (state.btnMode !== 'idle' && state.btnMode !== 'loading' && now >= state.btnUntil) {
+                state.btnMode = 'idle';
+                state.btnUntil = 0;
+            }
+            const loading = state.btnMode === 'loading' || !!(s && s.loading);
+            const cooling = now - state.lastManualAt < MIN_MANUAL_GAP_MS;
+            let label, title, disabled;
+            if (loading) {
+                label = '拉取中…';
+                title = state.waitingSocket ? '等待游戏连接就绪（未发送请求）' : '正在拉取一次全局行情（只读）';
+                disabled = true;
+            } else if (state.btnMode === 'success') {
+                label = '拉取成功';
+                title = '全局行情已更新，10 秒后恢复「立即拉取」';
+                disabled = true;
+            } else if (state.btnMode === 'failed') {
+                label = '拉取失败';
+                title = '拉取失败或未返回行情，10 秒后恢复「立即拉取」；可再次点击重试';
+                disabled = false;
+            } else {
+                label = '立即拉取';
+                title = cooling ? '手动拉取间隔至少 30 秒' : '拉取一次全局行情（只读）';
+                disabled = cooling;
+            }
+            if (btn.textContent !== label) btn.textContent = label;
             if (btn.disabled !== disabled) btn.disabled = disabled;
-            const title = (s && s.loading) ? '正在拉取…' :
-                cooling ? '手动拉取间隔至少 30 秒' : '拉取一次全局行情（只读）';
             if (btn.title !== title) btn.title = title;
         }
     }
@@ -4575,18 +4657,33 @@
         updateStatus();
     }
 
+    function setBtnFeedback(ok) {
+        state.btnMode = ok ? 'success' : 'failed';
+        state.btnUntil = Date.now() + BTN_FEEDBACK_MS;
+        updateStatus();
+    }
+
     function pullGlobal() {
         const mk = window.__NK_MARKET__;
-        if (!mk || typeof mk.refresh !== 'function') return Promise.resolve(false);
+        if (!mk || typeof mk.refresh !== 'function') {
+            setBtnFeedback(false);
+            return Promise.resolve(false);
+        }
         state.waitingSocket = false;
-        return Promise.resolve(mk.refresh()).then(() => {
+        state.btnMode = 'loading';
+        state.btnUntil = 0;
+        updateStatus();
+        return Promise.resolve(mk.refresh()).then(ok => {
             state.lastAutoAt = Date.now();
-            updateStatus();
+            const st = typeof mk.status === 'function' ? mk.status() : null;
+            const g2 = (typeof UI !== 'undefined' && UI.game) ? UI.game : null;
+            const success = !!ok && !!st && !st.error && !!(g2 && g2.marketCacheData && g2.marketCacheData.size);
+            setBtnFeedback(success);
             scheduleRender();
-            return true;
+            return success;
         }, err => {
             console.warn(TAG, '全局行情拉取失败', err);
-            updateStatus();
+            setBtnFeedback(false);
             return false;
         });
     }
@@ -4599,6 +4696,8 @@
         if (Date.now() - state.lastManualAt < MIN_MANUAL_GAP_MS) { updateStatus(); return; }
         state.lastManualAt = Date.now();
         state.lastAutoAt = Date.now();
+        state.btnMode = 'loading';
+        state.btnUntil = 0;
         if (!socketReady()) {
             state.waitingSocket = true;
             updateStatus();
@@ -4659,6 +4758,12 @@
         if (!state.sec || !state.sec.isConnected) return;
         const list = state.sec.querySelector('.nkm-manage-list');
         if (!list) return;
+        /* 设置页隐藏时跳过整表渲染，等栏目显示后再补 */
+        if (!state.sec.getClientRects().length) {
+            state.listDirty = true;
+            return;
+        }
+        state.listDirty = false;
         const q = state.search.trim().toLowerCase();
         const rows = getRows().filter(r => !q ||
             r.name.toLowerCase().indexOf(q) >= 0 ||
@@ -4671,13 +4776,18 @@
         if (!rows.length) {
             html += '<div class="nkm-manage-empty">' + (q ? '没有匹配的缓存物品' : '暂无行情缓存，可点击「立即拉取全局行情」') + '</div>';
         } else {
-            rows.forEach(r => {
+            const visible = (state.showAll || q) ? rows : rows.slice(0, LIST_LIMIT);
+            visible.forEach(r => {
                 html += '<div class="nkm-manage-row" title="ID ' + r.id +
                     (r.ts ? ' · 快照 ' + new Date(r.ts * 1000).toLocaleTimeString() : '') + '">' +
                     '<span class="nkm-manage-name">' + esc(r.name) + ' (' + r.id + ')</span>' +
                     '<span class="nkm-manage-ask">' + fmtFull(r.ask) + '</span>' +
                     '<span class="nkm-manage-bid">' + fmtFull(r.bid) + '</span></div>';
             });
+            if (!state.showAll && !q && rows.length > LIST_LIMIT) {
+                html += '<div class="nkm-manage-more">仅显示前 ' + LIST_LIMIT +
+                    ' 件，共 ' + rows.length + ' 件 · <button type="button" class="nkm-manage-more-btn">显示全部</button></div>';
+            }
         }
         list.innerHTML = html;
     }
@@ -4719,6 +4829,8 @@
 .nkm-manage-ask { color: #74F9BC; }
 .nkm-manage-bid { color: #ffd479; }
 .nkm-manage-empty { padding: 10px 4px; font-size: 12px; opacity: .6; }
+.nkm-manage-more { padding: 8px 4px; font-size: 11px; opacity: .7; text-align: center; }
+.nkm-manage-more-btn { padding: 3px 10px; font-size: 11px; cursor: pointer; }
 `;
         document.head.appendChild(st);
     }
@@ -4732,8 +4844,8 @@
                 <div class="setting-name">上线自动拉取</div>
                 <div class="setting-input">
                     <select class="nkm-manage-on">
-                        <option value="1">开启（每次进入页面拉取一次）</option>
                         <option value="0">关闭</option>
+                        <option value="1">开启（每次进入页面拉取一次）</option>
                     </select>
                 </div>
             </div>
@@ -4746,7 +4858,7 @@
                 </div>
             </div>
             <div class="nkm-manage-actions">
-                <button class="btn nkm-manage-pull" type="button">立即拉取全局行情</button>
+                <button class="btn nkm-manage-pull" type="button">立即拉取</button>
             </div>
             <div class="nkm-manage-status"></div>
             <div class="setting-item">
@@ -4767,6 +4879,13 @@
             state.search = search.value.trim().toLowerCase();
             renderList();
         });
+        const listEl = sec.querySelector('.nkm-manage-list');
+        listEl.addEventListener('click', e => {
+            if (e.target && e.target.classList.contains('nkm-manage-more-btn')) {
+                state.showAll = true;
+                renderList();
+            }
+        });
         if (window.__NK_TOOL_COLLAPSE__) window.__NK_TOOL_COLLAPSE__.attach(sec, 'nkm-manage-section');
         state.sec = sec;
         updateStatus();
@@ -4781,6 +4900,7 @@
         if (content.querySelector('.nkm-manage-section')) {
             state.sec = content.querySelector('.nkm-manage-section');
             updateStatus();
+            if (state.listDirty) scheduleRender();
             return;
         }
         content.appendChild(buildSection());
@@ -4844,7 +4964,7 @@
 
 /* ==================== 合并入口 ==================== */
 window.__NK_GUJI_GONGYI__ = {
-    version: '2.3.7',
+    version: '2.3.10',
     collapse: window.__NK_TOOL_COLLAPSE__ || null,
     itemMarketRefresh: window.__NK_ITEM_MARKET_REFRESH__ || null,
     craft: window.__NK_CRAFTLIMIT__ || null,
